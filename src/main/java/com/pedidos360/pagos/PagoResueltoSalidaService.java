@@ -24,8 +24,11 @@ class PagoResueltoSalidaService {
   }
 
   PagoResueltoSalida registrar(Pago pago) {
+    // Órdenes recibe un rechazo para liberar el reclamo. Kafka conserva el resultado BLOQUEADO.
+    var resultado = pago.getResultado() == PagoService.Resultado.BLOQUEADO
+        ? PagoService.Resultado.RECHAZADO : pago.getResultado();
     var salida = new PagoResueltoSalida(eventoId(pago.getId()), pago.getId(), pago.getOrdenId(),
-        pago.getUsuarioId(), pago.getResultado().name(), clock.instant());
+        pago.getUsuarioId(), resultado.name(), clock.instant());
     return repository.save(salida);
   }
 }

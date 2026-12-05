@@ -60,7 +60,7 @@ class PagoOutboxKafkaTest {
       reader.seekToEnd(particiones);
       for (var p : particiones) reader.position(p, Duration.ofSeconds(8));
 
-      var pago = service.registrar(usuario, orden, 18990, PagoService.TarjetaDemo.RECHAZO);
+      var pago = service.registrar(UUID.randomUUID(), usuario, orden, 18990, PagoService.TarjetaDemo.RECHAZO);
       new PagoOutbox(repository, desconectado, reloj).enviarPendientes();
       assertThat(repository.findTop20ByPublicadoEnIsNullAndResultadoNotOrderByOcurrioEnAscIdAsc(PagoService.Resultado.PENDIENTE)).hasSize(1);
       new PagoOutbox(repository, new KafkaTemplate<>(factory), reloj).enviarPendientes();

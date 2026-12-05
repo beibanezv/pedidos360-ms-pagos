@@ -13,6 +13,7 @@ interface PagoRepository extends JpaRepository<Pago, UUID> {
   Optional<Pago> findFirstByOrdenIdAndUsuarioIdAndResultado(UUID ordenId, String usuarioId,
       PagoService.Resultado resultado);
   Optional<Pago> findFirstByOrdenIdAndUsuarioIdOrderByOcurrioEnDescIdDesc(UUID ordenId, String usuarioId);
+  long countByOrdenIdAndUsuarioIdAndTarjetaNot(UUID ordenId, String usuarioId, PagoService.TarjetaDemo tarjeta);
   long countByTarjetaAndOcurrioEnAfterAndResultadoNot(PagoService.TarjetaDemo tarjeta, Instant desde,
       PagoService.Resultado resultado);
   List<Pago> findTop20ByPublicadoEnIsNullAndResultadoNotOrderByOcurrioEnAscIdAsc(

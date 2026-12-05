@@ -1,5 +1,6 @@
 package com.pedidos360.pagos;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
@@ -29,20 +30,35 @@ class PagoService {
     this.salidas = salidas;
   }
 
+  UUID intentoSimulacion(String usuario, UUID orden) {
+    // Se conserva el ID hasta guardar un resultado. Órdenes permite repetir el claim con ese ID.
+    long intentos = repository.countByOrdenIdAndUsuarioIdAndTarjetaNot(orden, usuario, TarjetaDemo.WEBPAY);
+    return UUID.nameUUIDFromBytes(("simulador:" + orden + ":" + intentos).getBytes(StandardCharsets.UTF_8));
+  }
+
   @Transactional
-  public Pago registrar(String usuario, UUID orden, long total, TarjetaDemo tarjeta) {
+  public Pago registrar(UUID intento, String usuario, UUID orden, long total, TarjetaDemo tarjeta) {
     if (total <= 0) throw new IllegalArgumentException("El total debe ser positivo");
     // Los dos espacios de llaves no se solapan; cada réplica mantiene el mismo orden de bloqueo.
     bloquear(360, orden.hashCode());
     var pagado = repository.findFirstByOrdenIdAndUsuarioIdAndResultado(orden, usuario, Resultado.APROBADO);
     if (pagado.isPresent()) return pagado.get();
+    var previo = repository.findById(intento);
+    if (previo.isPresent()) {
+      Pago pago = previo.get();
+      if (!orden.equals(pago.getOrdenId()) || !usuario.equals(pago.getUsuarioId())) {
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "El intento ya está en uso");
+      }
+      return pago;
+    }
     bloquear(361, tarjeta.ordinal());
     Instant ahora = clock.instant();
     boolean bloqueado = repository.countByTarjetaAndOcurrioEnAfterAndResultadoNot(
         tarjeta, ahora.minusSeconds(10), Resultado.BLOQUEADO) >= 3;
     Resultado resultado = bloqueado ? Resultado.BLOQUEADO
         : tarjeta == TarjetaDemo.APROBACION ? Resultado.APROBADO : Resultado.RECHAZADO;
-    var pago = repository.save(new Pago(usuario, orden, total, tarjeta, resultado, ahora));
+    var pago = repository.save(new Pago(intento, usuario, orden, total, tarjeta, resultado, ahora));
+    salidas.registrar(pago);
     if (bloqueado) log.warn("Alerta antifraude: cuarto intento en 10 s, pago={}, orden={}", pago.getId(), orden);
     return pago;
   }

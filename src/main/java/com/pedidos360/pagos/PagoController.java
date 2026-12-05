@@ -48,8 +48,18 @@ class PagoController {
   @PostMapping
   PagoDto pagar(@Valid @RequestBody Solicitud solicitud, @AuthenticationPrincipal Jwt jwt) {
     String usuario = IdentityConfig.usuario(jwt);
-    long total = ordenes.total(solicitud.ordenId(), jwt);
-    return dto(service.registrar(usuario, solicitud.ordenId(), total, solicitud.tarjetaDemo()));
+    UUID orden = solicitud.ordenId();
+    var tarjeta = solicitud.tarjetaDemo();
+    if (tarjeta == PagoService.TarjetaDemo.WEBPAY) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Selecciona una tarjeta de simulación");
+    }
+    ordenes.verificarPropietario(orden, jwt);
+    var aprobado = repository.findFirstByOrdenIdAndUsuarioIdAndResultado(orden, usuario, PagoService.Resultado.APROBADO);
+    if (aprobado.isPresent()) return dto(aprobado.get());
+
+    UUID intento = service.intentoSimulacion(usuario, orden);
+    long total = ordenes.claim(orden, jwt, intento);
+    return dto(service.registrar(intento, usuario, orden, total, tarjeta));
   }
 
   @GetMapping("/{ordenId}")

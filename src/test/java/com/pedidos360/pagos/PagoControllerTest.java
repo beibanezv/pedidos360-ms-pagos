@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -43,11 +44,43 @@ class PagoControllerTest {
 
   @Test
   void noSePuedePagarUnaOrdenAjena() throws Exception {
-    when(ordenes.total(any(), any())).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND));
+    doThrow(new ResponseStatusException(HttpStatus.NOT_FOUND)).when(ordenes).verificarPropietario(any(), any());
     mvc.perform(post("/pagos").with(jwt()).contentType("application/json")
         .content("{\"ordenId\":\"" + UUID.randomUUID() + "\",\"tarjetaDemo\":\"APROBACION\"}"))
         .andExpect(status().isNotFound());
     org.mockito.Mockito.verifyNoInteractions(service);
+  }
+
+  @Test
+  void simuladorNoProcesaUnaOrdenSinReserva() throws Exception {
+    UUID orden = UUID.randomUUID();
+    UUID intento = UUID.randomUUID();
+    when(service.intentoSimulacion(anyString(), eq(orden))).thenReturn(intento);
+    when(ordenes.claim(eq(orden), any(), eq(intento))).thenThrow(new ResponseStatusException(HttpStatus.CONFLICT));
+
+    mvc.perform(post("/pagos").with(jwt()).contentType("application/json")
+        .content("{\"ordenId\":\"" + orden + "\",\"tarjetaDemo\":\"APROBACION\"}"))
+        .andExpect(status().isConflict());
+
+    verify(ordenes).claim(eq(orden), any(), eq(intento));
+    verify(service, never()).registrar(any(), anyString(), any(), anyLong(), any());
+  }
+
+  @Test
+  void simuladorUsaTotalEIdentificadorDelReclamo() throws Exception {
+    UUID orden = UUID.randomUUID();
+    UUID intento = UUID.randomUUID();
+    when(service.intentoSimulacion(anyString(), eq(orden))).thenReturn(intento);
+    when(ordenes.claim(eq(orden), any(), eq(intento))).thenReturn(18990L);
+    when(service.registrar(eq(intento), anyString(), eq(orden), eq(18990L), eq(PagoService.TarjetaDemo.APROBACION)))
+        .thenReturn(new Pago(intento, "cliente", orden, 18990L, PagoService.TarjetaDemo.APROBACION,
+            PagoService.Resultado.APROBADO, Instant.now()));
+
+    mvc.perform(post("/pagos").with(jwt()).contentType("application/json")
+        .content("{\"ordenId\":\"" + orden + "\",\"tarjetaDemo\":\"APROBACION\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.pagoId").value(intento.toString()))
+        .andExpect(jsonPath("$.totalClp").value(18990));
   }
 
   @Test
@@ -68,7 +101,6 @@ class PagoControllerTest {
   void iniciaPagoConWebpayTrasClaimAtomico() throws Exception {
     UUID orden = UUID.randomUUID();
     when(ordenes.claim(any(), any(), any())).thenReturn(18990L);
-    when(ordenes.total(any(), any())).thenReturn(18990L);
     when(webpay.crear(argThat(id -> id.startsWith("TX") && id.length() <= 26), anyString(), eq(18990L), anyString()))
         .thenReturn(new WebpayClient.Crear("token-123", "https://webpay.test/pagar"));
 
@@ -82,7 +114,7 @@ class PagoControllerTest {
     verify(service).claimada(any(), eq(18990L));
     verify(service).creando(any());
     verify(service).creada(any(), eq("token-123"), anyString());
-    verify(ordenes, never()).total(any(), any());
+    verify(ordenes, never()).verificarPropietario(any(), any());
   }
 
   @Test

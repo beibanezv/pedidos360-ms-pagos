@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.pedidos360.pagos.messaging.PagoResueltoSalidaRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -39,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 class PagoServicePostgresTest {
   @Autowired PagoService service;
   @Autowired PagoRepository repository;
+  @Autowired PagoResueltoSalidaRepository salidas;
 
   @Test
   void cuatroIntentosConcurrentesSoloPermitenTres() throws Exception {
@@ -50,7 +52,7 @@ class PagoServicePostgresTest {
       for (int i = 0; i < 4; i++) {
         tasks.add(pool.submit(() -> {
           start.await();
-          return service.registrar("comprador", UUID.randomUUID(), 18990L, PagoService.TarjetaDemo.RECHAZO)
+          return service.registrar(UUID.randomUUID(), "comprador", UUID.randomUUID(), 18990L, PagoService.TarjetaDemo.RECHAZO)
               .getResultado();
         }));
       }
@@ -61,6 +63,10 @@ class PagoServicePostgresTest {
           PagoService.Resultado.RECHAZADO, PagoService.Resultado.RECHAZADO,
           PagoService.Resultado.RECHAZADO, PagoService.Resultado.BLOQUEADO);
       assertThat(repository.count()).isEqualTo(4);
+      var bloqueo = repository.findAll().stream().filter(p -> p.getResultado() == PagoService.Resultado.BLOQUEADO)
+          .findFirst().orElseThrow();
+      assertThat(salidas.findById(PagoResueltoSalidaService.eventoId(bloqueo.getId())).orElseThrow().getResultado())
+          .isEqualTo("RECHAZADO");
     } finally {
       pool.shutdownNow();
     }
@@ -70,8 +76,8 @@ class PagoServicePostgresTest {
   void reintentarUnaOrdenPagadaNoDuplicaCobro() {
     repository.deleteAllInBatch();
     UUID id = UUID.randomUUID();
-    var primero = service.registrar("comprador", id, 18990L, PagoService.TarjetaDemo.APROBACION);
-    var repetido = service.registrar("comprador", id, 18990L, PagoService.TarjetaDemo.APROBACION);
+    var primero = service.registrar(UUID.randomUUID(), "comprador", id, 18990L, PagoService.TarjetaDemo.APROBACION);
+    var repetido = service.registrar(UUID.randomUUID(), "comprador", id, 18990L, PagoService.TarjetaDemo.APROBACION);
     assertThat(repetido.getId()).isEqualTo(primero.getId());
     assertThat(repository.count()).isEqualTo(1);
   }
@@ -87,8 +93,27 @@ class PagoServicePostgresTest {
       repository.save(new Pago("comprador", UUID.randomUUID(), 18990L, tarjeta,
           PagoService.Resultado.BLOQUEADO, ahora.minusSeconds(1)));
     }
-    assertThat(service.registrar("comprador", UUID.randomUUID(), 18990L, tarjeta).getResultado())
+    assertThat(service.registrar(UUID.randomUUID(), "comprador", UUID.randomUUID(), 18990L, tarjeta).getResultado())
         .isEqualTo(PagoService.Resultado.RECHAZADO);
+  }
+
+  @Test
+  void reintentaElMismoReclamoHastaRegistrarElResultado() {
+    repository.deleteAllInBatch();
+    UUID orden = UUID.randomUUID();
+    UUID intento = service.intentoSimulacion("comprador", orden);
+    assertThat(service.intentoSimulacion("comprador", orden)).isEqualTo(intento);
+
+    var primero = service.registrar(intento, "comprador", orden, 18990L, PagoService.TarjetaDemo.RECHAZO);
+    var repetido = service.registrar(intento, "comprador", orden, 18990L, PagoService.TarjetaDemo.RECHAZO);
+
+    assertThat(primero.getId()).isEqualTo(intento);
+    assertThat(repetido.getId()).isEqualTo(intento);
+    assertThat(repository.count()).isEqualTo(1);
+    var salida = salidas.findById(PagoResueltoSalidaService.eventoId(intento)).orElseThrow();
+    assertThat(salida.getIntentoId()).isEqualTo(intento);
+    assertThat(salida.getOrdenId()).isEqualTo(orden);
+    assertThat(service.intentoSimulacion("comprador", orden)).isNotEqualTo(intento);
   }
 
   @Test
