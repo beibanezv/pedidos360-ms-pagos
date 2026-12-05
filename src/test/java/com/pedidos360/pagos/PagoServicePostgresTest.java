@@ -1,12 +1,18 @@
 package com.pedidos360.pagos;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -17,6 +23,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.context.annotation.Bean;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -82,6 +89,28 @@ class PagoServicePostgresTest {
     }
     assertThat(service.registrar("comprador", UUID.randomUUID(), 18990L, tarjeta).getResultado())
         .isEqualTo(PagoService.Resultado.RECHAZADO);
+  }
+
+  @Test
+  void pendientesAntiguosNoOcultanUnBloqueo() {
+    repository.deleteAllInBatch();
+    Instant ahora = Instant.parse("2026-11-23T12:00:00Z");
+    var pendientes = new ArrayList<Pago>();
+    for (int i = 0; i < 20; i++) {
+      pendientes.add(new Pago("comprador", UUID.randomUUID(), 18990L, PagoService.TarjetaDemo.WEBPAY,
+          PagoService.Resultado.PENDIENTE, ahora.minusSeconds(60)));
+    }
+    repository.saveAll(pendientes);
+    var bloqueo = repository.save(new Pago("comprador", UUID.randomUUID(), 18990L,
+        PagoService.TarjetaDemo.RECHAZO, PagoService.Resultado.BLOQUEADO, ahora));
+    @SuppressWarnings("unchecked")
+    KafkaTemplate<String, PagoEvent> kafka = mock(KafkaTemplate.class);
+    when(kafka.send(eq("p360.pagos.v1"), eq("comprador"), any(PagoEvent.class)))
+        .thenReturn(CompletableFuture.completedFuture(null));
+
+    new PagoOutbox(repository, kafka, Clock.fixed(ahora, ZoneOffset.UTC)).enviarPendientes();
+
+    verify(kafka).send("p360.pagos.v1", "comprador", bloqueo.evento());
   }
 
   @TestConfiguration

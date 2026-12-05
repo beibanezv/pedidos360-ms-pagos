@@ -15,7 +15,8 @@ interface PagoRepository extends JpaRepository<Pago, UUID> {
   Optional<Pago> findFirstByOrdenIdAndUsuarioIdOrderByOcurrioEnDescIdDesc(UUID ordenId, String usuarioId);
   long countByTarjetaAndOcurrioEnAfterAndResultadoNot(PagoService.TarjetaDemo tarjeta, Instant desde,
       PagoService.Resultado resultado);
-  List<Pago> findTop20ByPublicadoEnIsNullOrderByOcurrioEnAscIdAsc();
+  List<Pago> findTop20ByPublicadoEnIsNullAndResultadoNotOrderByOcurrioEnAscIdAsc(
+      PagoService.Resultado resultado);
   Optional<Pago> findFirstByTokenWebpay(String tokenWebpay);
 
   @Modifying @Transactional

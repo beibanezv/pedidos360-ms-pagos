@@ -62,9 +62,9 @@ class PagoOutboxKafkaTest {
 
       var pago = service.registrar(usuario, orden, 18990, PagoService.TarjetaDemo.RECHAZO);
       new PagoOutbox(repository, desconectado, reloj).enviarPendientes();
-      assertThat(repository.findTop20ByPublicadoEnIsNullOrderByOcurrioEnAscIdAsc()).hasSize(1);
+      assertThat(repository.findTop20ByPublicadoEnIsNullAndResultadoNotOrderByOcurrioEnAscIdAsc(PagoService.Resultado.PENDIENTE)).hasSize(1);
       new PagoOutbox(repository, new KafkaTemplate<>(factory), reloj).enviarPendientes();
-      assertThat(repository.findTop20ByPublicadoEnIsNullOrderByOcurrioEnAscIdAsc()).isEmpty();
+      assertThat(repository.findTop20ByPublicadoEnIsNullAndResultadoNotOrderByOcurrioEnAscIdAsc(PagoService.Resultado.PENDIENTE)).isEmpty();
 
       String recibido = null;
       for (int i = 0; i < 6 && recibido == null; i++) {
