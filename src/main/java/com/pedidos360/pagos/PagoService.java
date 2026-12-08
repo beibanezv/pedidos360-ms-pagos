@@ -41,6 +41,7 @@ class PagoService {
     if (total <= 0) throw new IllegalArgumentException("El total debe ser positivo");
     // Los dos espacios de llaves no se solapan; cada réplica mantiene el mismo orden de bloqueo.
     bloquear(360, orden.hashCode());
+    bloquear(363, intento.hashCode());
     var pagado = repository.findFirstByOrdenIdAndUsuarioIdAndResultado(orden, usuario, Resultado.APROBADO);
     if (pagado.isPresent()) return pagado.get();
     var previo = repository.findById(intento);
@@ -63,98 +64,106 @@ class PagoService {
     return pago;
   }
 
-  /** Antifraude del simulador, reutilizado para Webpay antes de crear la transaccion. */
+  /** Los reintentos conservan el ID del intento que aún controla la reserva. */
   @Transactional
-  public void verificar(String usuario, UUID orden, long total) {
-    if (total <= 0) throw new IllegalArgumentException("El total debe ser positivo");
+  public Pago preparar(UUID intentoId, String usuario, UUID orden) {
     bloquear(360, orden.hashCode());
     if (repository.findFirstByOrdenIdAndUsuarioIdAndResultado(orden, usuario, Resultado.APROBADO).isPresent()) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "La orden ya está pagada");
     }
-    if (repository.countByTarjetaAndOcurrioEnAfterAndResultadoNot(
-        TarjetaDemo.WEBPAY, clock.instant().minusSeconds(10), Resultado.BLOQUEADO) >= 3) {
+    bloquear(363, intentoId.hashCode());
+    var anterior = repository.findById(intentoId);
+    if (anterior.isPresent()) {
+      Pago pago = anterior.get();
+      if (!orden.equals(pago.getOrdenId()) || !usuario.equals(pago.getUsuarioId())
+          || pago.getTarjeta() != TarjetaDemo.WEBPAY || pago.getResultado() != Resultado.PENDIENTE) {
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "El intento ya está en uso");
+      }
+      return pago;
+    }
+    var pendiente = repository.findFirstByOrdenIdAndUsuarioIdAndTarjetaAndResultadoOrderByOcurrioEnDescIdDesc(
+        orden, usuario, TarjetaDemo.WEBPAY, Resultado.PENDIENTE);
+    if (pendiente.isPresent()) return pendiente.get();
+
+    // Webpay no expone la tarjeta antes de la autorización. Limitamos inicios por comprador.
+    bloquear(362, usuario.hashCode());
+    Instant ahora = clock.instant();
+    if (repository.countByUsuarioIdAndTarjetaAndOcurrioEnAfter(usuario, TarjetaDemo.WEBPAY,
+        ahora.minusSeconds(10)) >= 3) {
       throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
           "Demasiados intentos de pago. Espera unos segundos antes de volver a intentar.");
     }
-  }
-
-  /** Guarda el pago como PENDIENTE: aún no debe publicarse a Kafka ni contar como aprobado. */
-  @Transactional
-  public Pago iniciarWebpay(String usuario, UUID orden, long total, String tokenWebpay, String buyOrder) {
-    verificar(usuario, orden, total);
-    bloquear(361, TarjetaDemo.WEBPAY.ordinal());
-    var pago = new Pago(usuario, orden, total, TarjetaDemo.WEBPAY, Resultado.PENDIENTE, clock.instant());
-    pago.setTokenWebpay(tokenWebpay);
-    pago.setBuyOrder(buyOrder);
-    return repository.save(pago);
-  }
-
-  /** PRE_CLAIM: se persiste antes de pedir el claim; sin JWT guardado ni reanudación automática. */
-  @Transactional
-  public Pago preparar(UUID intentoId, String usuario, UUID orden) {
-    var pago = new Pago(intentoId, usuario, orden, 0L, TarjetaDemo.WEBPAY, Resultado.PENDIENTE, clock.instant());
+    var pago = new Pago(intentoId, usuario, orden, 0L, TarjetaDemo.WEBPAY, Resultado.PENDIENTE, ahora);
     pago.setFase("PRE_CLAIM");
     return repository.save(pago);
   }
 
   @Transactional
-  public void claimada(UUID intentoId, long total) {
-    repository.findById(intentoId).ifPresent(pago -> {
-      pago.setTotalClp(total);
-      pago.setFase("CLAIMADA");
-      repository.save(pago);
-    });
+  public void creando(UUID intentoId, long total) {
+    if (total <= 0) throw new IllegalArgumentException("El total debe ser positivo");
+    Pago pago = repository.bloquearIntento(intentoId).orElseThrow();
+    if (pago.getResultado() != Resultado.PENDIENTE
+        || (!"PRE_CLAIM".equals(pago.getFase()) && !"CLAIMADA".equals(pago.getFase()))) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "Ya se está iniciando este pago");
+    }
+    pago.setTotalClp(total);
+    pago.setFase("CREANDO");
   }
 
   @Transactional
-  public void creando(UUID intentoId) {
-    repository.findById(intentoId).ifPresent(pago -> {
-      pago.setFase("CREANDO");
-      repository.save(pago);
-    });
+  public void creada(UUID intentoId, WebpayClient.Crear sesion, String buyOrder) {
+    Pago pago = repository.bloquearIntento(intentoId).orElseThrow();
+    if (!"CREANDO".equals(pago.getFase()) || pago.getResultado() != Resultado.PENDIENTE) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "El inicio del pago ya venció");
+    }
+    pago.setTokenWebpay(sesion.token());
+    pago.setUrlWebpay(sesion.url());
+    pago.setBuyOrder(buyOrder);
+    pago.setFase("CREADA");
   }
 
   @Transactional
-  public void creada(UUID intentoId, String tokenWebpay, String buyOrder) {
-    repository.findById(intentoId).ifPresent(pago -> {
-      pago.setFase("CREADA");
-      pago.setTokenWebpay(tokenWebpay);
-      pago.setBuyOrder(buyOrder);
-      repository.save(pago);
-    });
+  public void rechazarCreacion(UUID intentoId) {
+    Pago pago = repository.bloquearIntento(intentoId).orElseThrow();
+    if ("CREANDO".equals(pago.getFase()) && pago.getResultado() == Resultado.PENDIENTE
+        && pago.getTokenWebpay() == null) {
+      // La creación solo inicia una sesión. El navegador recibe el token después de guardarlo.
+      resolver(pago, Resultado.RECHAZADO);
+    }
   }
 
-  /** Cierra el ciclo del callback de Webpay comprobando que la respuesta corresponda al pago guardado. */
+  /** Aplica únicamente un estado definitivo de la transacción registrada. */
   @Transactional
   public Pago confirmarWebpay(String token, WebpayClient.Confirmar respuesta) {
-    var pago = repository.findFirstByTokenWebpay(token)
+    var pago = repository.bloquearTokenWebpay(token)
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Transacción Webpay no encontrada"));
     if (pago.getResultado() != Resultado.PENDIENTE) return pago;
     boolean coherente = pago.getBuyOrder().equals(respuesta.buyOrder())
         && pago.getUsuarioId().equals(respuesta.sessionId())
         && pago.getTotalClp() == respuesta.amount();
-    boolean autorizadoIncoherente = "AUTHORIZED".equals(respuesta.status()) && respuesta.responseCode() != 0;
-    if (!coherente || "INITIALIZED".equals(respuesta.status()) || autorizadoIncoherente) {
-      // G0 §7.3: incoherencia, resultado abierto o código negativo con AUTHORIZED no cierran el pago.
-      log.warn("Respuesta de Webpay no definitiva para el pago {}: se conserva PENDIENTE", pago.getId());
+    if (!coherente || respuesta.status() == null) {
+      log.warn("Respuesta de Webpay incoherente para el pago {}", pago.getId());
       return pago;
     }
-    pago.setResultado("AUTHORIZED".equals(respuesta.status()) ? Resultado.APROBADO : Resultado.RECHAZADO);
-    var guardado = repository.save(pago);
-    salidas.registrar(guardado);
-    return guardado;
+    return switch (respuesta.status()) {
+      case "AUTHORIZED", "CAPTURED" -> respuesta.responseCode() == 0 ? resolver(pago, Resultado.APROBADO) : pago;
+      case "FAILED", "REVERSED", "NULLIFIED" -> resolver(pago, Resultado.RECHAZADO);
+      default -> pago;
+    };
   }
 
-  /** status(token) es autoritativo; la decisión se persiste con las mismas reglas del callback. */
+  /** status(token) es autoritativo y usa las mismas reglas del callback. */
   @Transactional
   public Pago reconciliar(String token, WebpayClient.Estado estado) {
     return confirmarWebpay(token, new WebpayClient.Confirmar(estado.status(), estado.responseCode(),
         estado.buyOrder(), estado.sessionId(), estado.amount()));
   }
 
-  /** G0 caso 10: un error de red no demuestra rechazo; conserva PENDIENTE para reconciliar. */
-  public void fallarWebpay(String token) {
-    log.warn("Resultado de Webpay desconocido: se conserva PENDIENTE para reconciliación");
+  private Pago resolver(Pago pago, Resultado resultado) {
+    pago.setResultado(resultado);
+    var guardado = repository.save(pago);
+    salidas.registrar(guardado);
+    return guardado;
   }
 
   private void bloquear(int dominio, int clave) {

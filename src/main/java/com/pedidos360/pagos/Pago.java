@@ -27,6 +27,8 @@ class Pago {
   @Column(unique = true) private String tokenWebpay;
   private String buyOrder;
   private String fase;
+  @Column(length = 512) private String urlWebpay;
+  private Instant consultaWebpayEn;
 
   protected Pago() {}
 
@@ -53,11 +55,15 @@ class Pago {
   long getTotalClp() { return totalClp; }
   String getTokenWebpay() { return tokenWebpay; }
   String getBuyOrder() { return buyOrder; }
+  String getUrlWebpay() { return urlWebpay; }
+  Instant getOcurrioEn() { return ocurrioEn; }
+  PagoService.TarjetaDemo getTarjeta() { return tarjeta; }
   String getFase() { return fase; }
 
   void setTokenWebpay(String tokenWebpay) { this.tokenWebpay = tokenWebpay; }
   void setBuyOrder(String buyOrder) { this.buyOrder = buyOrder; }
   void setResultado(PagoService.Resultado resultado) { this.resultado = resultado; }
+  void setUrlWebpay(String urlWebpay) { this.urlWebpay = urlWebpay; }
   void setFase(String fase) { this.fase = fase; }
   void setTotalClp(long totalClp) { this.totalClp = totalClp; }
 
