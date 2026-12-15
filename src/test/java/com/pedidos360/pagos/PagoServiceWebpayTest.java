@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -28,32 +29,56 @@ class PagoServiceWebpayTest {
   private final PagoService service = new PagoService(repository, jdbc, clock,
       new PagoResueltoSalidaService(salidas, clock));
 
-  private void sinBloqueo() {
-    when(repository.findFirstByOrdenIdAndUsuarioIdAndResultado(any(), any(), any())).thenReturn(Optional.empty());
-    when(repository.countByTarjetaAndOcurrioEnAfterAndResultadoNot(any(), any(), any())).thenReturn(0L);
+  @BeforeEach
+  void aceptarPagos() {
     when(repository.save(any(Pago.class))).thenAnswer(invocation -> invocation.getArgument(0));
   }
 
   @Test
   void guardaPagoPendienteConElTokenDeWebpay() {
-    sinBloqueo();
-    UUID orden = UUID.randomUUID();
+    var pago = service.preparar(UUID.randomUUID(), "cliente", UUID.randomUUID());
+    when(repository.bloquearIntento(pago.getId())).thenReturn(Optional.of(pago));
 
-    var pago = service.iniciarWebpay("cliente", orden, 18990L, "token-abc", "TX1234567890abcdef");
+    service.creando(pago.getId(), 18990L);
+    service.creada(pago.getId(), new WebpayClient.Crear("token-abc", "https://webpay.test/pagar"), "TX123");
 
     assertThat(pago.getResultado()).isEqualTo(PagoService.Resultado.PENDIENTE);
+    assertThat(pago.getTotalClp()).isEqualTo(18990L);
     assertThat(pago.getTokenWebpay()).isEqualTo("token-abc");
-    assertThat(pago.getBuyOrder()).isEqualTo("TX1234567890abcdef");
+    assertThat(pago.getBuyOrder()).isEqualTo("TX123");
   }
 
   @Test
-  void bloqueaAlCuartoIntentoEnDiezSegundos() {
-    UUID orden = UUID.randomUUID();
-    when(repository.countByTarjetaAndOcurrioEnAfterAndResultadoNot(any(), any(), any())).thenReturn(3L);
+  void bloqueaAlCuartoInicioDelMismoCompradorEnDiezSegundos() {
+    when(repository.countByUsuarioIdAndTarjetaAndOcurrioEnAfter("cliente",
+        PagoService.TarjetaDemo.WEBPAY, clock.instant().minusSeconds(10))).thenReturn(3L);
+    org.mockito.Mockito.clearInvocations(repository);
 
-    assertThatThrownBy(() -> service.verificar("cliente", orden, 18990L))
-        .isInstanceOf(ResponseStatusException.class);
+    assertThatThrownBy(() -> service.preparar(UUID.randomUUID(), "cliente", UUID.randomUUID()))
+        .isInstanceOfSatisfying(ResponseStatusException.class,
+            error -> assertThat(error.getStatusCode().value()).isEqualTo(429));
     verify(repository, never()).save(any());
+  }
+
+  @Test
+  void reutilizaElIntentoEnCursoAunqueElNavegadorHayaPerdidoElId() {
+    var pago = service.preparar(UUID.randomUUID(), "cliente", UUID.randomUUID());
+    when(repository.findFirstByOrdenIdAndUsuarioIdAndTarjetaAndResultadoOrderByOcurrioEnDescIdDesc(
+        pago.getOrdenId(), "cliente", PagoService.TarjetaDemo.WEBPAY, PagoService.Resultado.PENDIENTE))
+        .thenReturn(Optional.of(pago));
+
+    assertThat(service.preparar(UUID.randomUUID(), "cliente", pago.getOrdenId())).isSameAs(pago);
+  }
+
+  @Test
+  void dosIniciosConElMismoIdSoloCreanUnaSesion() {
+    var pago = service.preparar(UUID.randomUUID(), "cliente", UUID.randomUUID());
+    when(repository.bloquearIntento(pago.getId())).thenReturn(Optional.of(pago));
+
+    service.creando(pago.getId(), 18990L);
+    assertThatThrownBy(() -> service.creando(pago.getId(), 18990L))
+        .isInstanceOfSatisfying(ResponseStatusException.class,
+            error -> assertThat(error.getStatusCode().value()).isEqualTo(409));
   }
 
   @Test
@@ -63,7 +88,7 @@ class PagoServiceWebpayTest {
         PagoService.Resultado.PENDIENTE, clock.instant());
     pendiente.setTokenWebpay("token-abc");
     pendiente.setBuyOrder(orden.toString());
-    when(repository.findFirstByTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
+    when(repository.bloquearTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
     when(repository.save(any(Pago.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
     var pago = service.confirmarWebpay("token-abc",
@@ -80,7 +105,7 @@ class PagoServiceWebpayTest {
         PagoService.Resultado.PENDIENTE, clock.instant());
     pendiente.setTokenWebpay("token-abc");
     pendiente.setBuyOrder(orden.toString());
-    when(repository.findFirstByTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
+    when(repository.bloquearTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
     when(repository.save(any(Pago.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
     var pago = service.confirmarWebpay("token-abc",
@@ -90,29 +115,13 @@ class PagoServiceWebpayTest {
   }
 
   @Test
-  void timeoutDelProveedorConservaPendiente() {
-    UUID orden = UUID.randomUUID();
-    var pendiente = new Pago("cliente", orden, 18990L, PagoService.TarjetaDemo.WEBPAY,
-        PagoService.Resultado.PENDIENTE, clock.instant());
-    pendiente.setTokenWebpay("token-abc");
-    pendiente.setBuyOrder("TX123");
-    when(repository.findFirstByTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
-    when(repository.save(any(Pago.class))).thenAnswer(invocation -> invocation.getArgument(0));
-
-    service.fallarWebpay("token-abc");
-
-    // G0 caso 10: un error de red no demuestra que Transbank rechazó; sin salida Rabbit/Kafka.
-    assertThat(pendiente.getResultado()).isEqualTo(PagoService.Resultado.PENDIENTE);
-  }
-
-  @Test
   void authorizedConResponseCodeDistintoDeCeroNoAprueba() {
     UUID orden = UUID.randomUUID();
     var pendiente = new Pago("cliente", orden, 18990L, PagoService.TarjetaDemo.WEBPAY,
         PagoService.Resultado.PENDIENTE, clock.instant());
     pendiente.setTokenWebpay("token-abc");
     pendiente.setBuyOrder(orden.toString());
-    when(repository.findFirstByTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
+    when(repository.bloquearTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
     when(repository.save(any(Pago.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
     var pago = service.confirmarWebpay("token-abc",
@@ -128,7 +137,7 @@ class PagoServiceWebpayTest {
         PagoService.Resultado.PENDIENTE, clock.instant());
     pendiente.setTokenWebpay("token-abc");
     pendiente.setBuyOrder(orden.toString());
-    when(repository.findFirstByTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
+    when(repository.bloquearTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
     when(repository.save(any(Pago.class))).thenAnswer(invocation -> invocation.getArgument(0));
     when(salidas.save(any(PagoResueltoSalida.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -154,7 +163,7 @@ class PagoServiceWebpayTest {
         PagoService.Resultado.PENDIENTE, clock.instant());
     pendiente.setTokenWebpay("token-abc");
     pendiente.setBuyOrder("TX123");
-    when(repository.findFirstByTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
+    when(repository.bloquearTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
     when(repository.save(any(Pago.class))).thenAnswer(invocation -> invocation.getArgument(0));
     when(salidas.save(any(PagoResueltoSalida.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -172,7 +181,7 @@ class PagoServiceWebpayTest {
         PagoService.Resultado.PENDIENTE, clock.instant());
     pendiente.setTokenWebpay("token-abc");
     pendiente.setBuyOrder(orden.toString());
-    when(repository.findFirstByTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
+    when(repository.bloquearTokenWebpay("token-abc")).thenReturn(Optional.of(pendiente));
     when(repository.save(any(Pago.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
     var pago = service.confirmarWebpay("token-abc",

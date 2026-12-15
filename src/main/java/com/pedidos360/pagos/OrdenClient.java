@@ -26,7 +26,7 @@ class OrdenClient {
     this.client = builder.baseUrl(baseUrl).requestFactory(factory).build();
   }
 
-  long total(UUID id, Jwt jwt) {
+  void verificarPropietario(UUID id, Jwt jwt) {
     Orden orden;
     try {
       orden = client.get().uri("/ordenes/{id}", id).headers(h -> h.setBearerAuth(jwt.getTokenValue()))
@@ -41,10 +41,6 @@ class OrdenClient {
     if (orden == null || !id.equals(orden.ordenId()) || !IdentityConfig.usuario(jwt).equals(orden.usuarioId())) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Orden no encontrada");
     }
-    if (!"REGISTRADA".equals(orden.estado()) || orden.totalClp() == null || orden.totalClp() <= 0) {
-      throw new ResponseStatusException(HttpStatus.CONFLICT, "La orden no está disponible para pago");
-    }
-    return orden.totalClp();
   }
 
   /** Claim autenticado: el total sale de la fila de orders bloqueada en la misma transacción. */
@@ -71,5 +67,5 @@ class OrdenClient {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  record Orden(UUID ordenId, String usuarioId, Long totalClp, String estado) {}
+  record Orden(UUID ordenId, String usuarioId) {}
 }
