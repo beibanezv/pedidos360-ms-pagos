@@ -88,6 +88,8 @@ class PagoController {
       if (intento.getUrlWebpay() == null || intento.getOcurrioEn().isBefore(clock.instant().minusSeconds(300))) {
         throw new ResponseStatusException(HttpStatus.CONFLICT, "El pago sigue en verificaciÃ³n");
       }
+      // El mismo intento es idempotente, pero la orden puede haber entrado en revisión.
+      ordenes.claim(ordenId, jwt, intentoId);
       return redireccionWebpay(intentoId, new WebpayClient.Crear(intento.getTokenWebpay(), intento.getUrlWebpay()));
     }
 
