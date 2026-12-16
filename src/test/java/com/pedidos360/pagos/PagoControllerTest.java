@@ -154,7 +154,27 @@ class PagoControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.token").value("token-123"))
         .andExpect(jsonPath("$.intentoId").value(pago.getId().toString()));
-    verify(ordenes, never()).claim(any(), any(), any());
+    verify(ordenes).claim(eq(orden), any(), eq(pago.getId()));
+    verifyNoInteractions(webpay);
+  }
+
+  @Test
+  void noReanudaUnaSesionSiLaOrdenEntroEnRevision() throws Exception {
+    UUID orden = UUID.randomUUID();
+    var pago = pendiente(UUID.randomUUID(), orden);
+    pago.setUrlWebpay("https://webpay.test/pagar");
+    pago.setFase("CREADA");
+    when(clock.instant()).thenReturn(pago.getOcurrioEn());
+    when(service.preparar(any(), anyString(), eq(orden))).thenReturn(pago);
+
+    when(ordenes.claim(eq(orden), any(), eq(pago.getId())))
+        .thenThrow(new org.springframework.web.server.ResponseStatusException(
+            org.springframework.http.HttpStatus.CONFLICT));
+
+    mvc.perform(post("/pagos/webpay/iniciar").with(jwt()).contentType("application/json")
+        .content("{\"ordenId\":\"" + orden + "\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.token").doesNotExist());
     verifyNoInteractions(webpay);
   }
 
